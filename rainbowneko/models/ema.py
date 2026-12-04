@@ -10,8 +10,11 @@ ModelParamsType = Union[Dict[str, nn.Parameter], Iterable[Tuple[str, nn.Paramete
 
 
 class ModelEMA(nn.Module):
-    def __init__(self, model: nn.Module, scheduler: SchedulerType, start_step=0, interval=1):
+    def __init__(self, model: nn.Module, scheduler: SchedulerType, start_step=0, interval=1, cpu_offload=True):
+        """cpu_offload=False: the trainer moves the EMA copy to the training device (faster; one more copy of the
+        weights in GPU memory). True keeps it where the model was built, i.e. on the CPU."""
         super().__init__()
+        self.cpu_offload = cpu_offload
         with torch.no_grad():
             self.model = deepcopy(model)
             self.train_params = {name: p for name, p in model.named_parameters()}

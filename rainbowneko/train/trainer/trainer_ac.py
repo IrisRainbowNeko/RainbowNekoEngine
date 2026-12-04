@@ -129,6 +129,9 @@ class Trainer(NekoEngineMixin, NekoAccelerateMixin, NekoModelMixin, NekoDataMixi
         self.model_wrapper: BaseWrapper = self.model_wrapper.to(self.device)
         if self.cfgs.model.force_cast_precision:
             self.model_wrapper.to(dtype=self.weight_dtype)
+        # build_ema runs before prepare, so the EMA copy starts where the model was built (CPU)
+        if hasattr(self, "ema_model") and not getattr(self.ema_model, "cpu_offload", True):
+            self.ema_model.to(self.device)
 
     def scale_lr(self, parameters):
         bs = sum(self.batch_size_list)
@@ -315,14 +318,18 @@ class Trainer(NekoEngineMixin, NekoAccelerateMixin, NekoModelMixin, NekoDataMixi
                         clip_param = self.model_wrapper.module.trainable_parameters
                     self.accelerator.clip_grad_norm_(clip_param, self.cfgs.train.max_grad_norm)
                 self.optimizer.step()
-                if self.lr_scheduler:
-                    self.lr_scheduler.step()
-                if self.wd_scheduler:
-                    self.wd_scheduler.step()
+                # once per optimizer step, not per micro-batch: the Accelerator is built with
+                # step_scheduler_with_optimizer=False, so it does not skip the accumulation steps itself
+                if self.accelerator.sync_gradients:
+                    if self.lr_scheduler:
+                        self.lr_scheduler.step()
+                    if self.wd_scheduler:
+                        self.wd_scheduler.step()
                 self.optimizer.zero_grad(set_to_none=self.cfgs.train.set_grads_to_none)
 
-            self.model_raw.update_model(self.real_step)  # Some model may update by step
-            self.update_ema()
+            if self.accelerator.sync_gradients:
+                self.model_raw.update_model(self.real_step)  # Some model may update by step
+                self.update_ema()
         return loss_all, pred_dict, inputs_dict
 
     def get_loss(self, ds_name, model_pred, inputs):
